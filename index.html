@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>AI Crypto Scanner</title>
+<style>
+:root{--bg:#ffffff;--fg:#14181f;--mut:#667085;--line:#e4e7ec;--up:#0a8f5b;--dn:#d0342c;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#10151d;--fg:#e8ecf2;--mut:#98a2b3;--line:#263040;--up:#2fbf85;--dn:#ff6b62;color-scheme:dark}}
+body{margin:0 auto;max-width:720px;padding:calc(env(safe-area-inset-top,0px) + 12px) 12px calc(env(safe-area-inset-bottom,0px) + 24px);background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,sans-serif}
+h1{font-size:18px;margin:0}h2{font-size:16px;margin:22px 0 8px}
+select{font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg)}
+#price{font-size:34px;font-weight:700}
+.m{color:var(--mut);font-size:13px}
+#warn{color:var(--dn);font-weight:600}
+#c{height:380px}#r,#d{height:100px}
+table{width:100%;border-collapse:collapse}td{padding:7px 4px;border-bottom:1px solid var(--line)}
+.u{color:var(--up)}.n{color:var(--dn)}
+ul{padding-left:20px}li{margin-bottom:6px}
+details{border-bottom:1px solid var(--line);padding:9px 0}
+</style>
+</head>
+<body>
+<h1>AI Crypto Scanner</h1>
+<p><select id="sym" aria-label="Монета"></select> <select id="tf" aria-label="Таймфрейм"><option value="5">5m</option><option value="15" selected>15m</option><option value="60">1h</option><option value="240">4h</option></select></p>
+<div id="price">…</div>
+<div class="m" id="state">Загрузка…</div>
+<div class="m" id="oi"></div>
+<div id="warn"></div>
+<div id="c"></div>
+<div class="m">RSI 14</div><div id="r"></div>
+<div class="m">MACD 12/26/9</div><div id="d"></div>
+<p class="m">EMA 20 синяя, 50 оранжевая, 200 фиолетовая. Пунктир BOS/CHoCH: пробитые уровни. S и R: поддержка и сопротивление. Liq: равные максимумы или минимумы.</p>
+<h2>Разбор графика</h2><ul id="why"></ul>
+<h2>Таймфреймы</h2><table id="mtf"></table><p id="conf"></p>
+<h2>История пробоев</h2><table id="hist"></table>
+<h2>Обучение</h2><div id="edu"></div>
+<p class="m">Разбор строится по фиксированным правилам. Это не нейросеть и не совет покупать или продавать.</p>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script>
+const tgApp=window.Telegram&&window.Telegram.WebApp;
+if(tgApp){tgApp.ready();tgApp.expand();tgApp.disableVerticalSwipes?.()}
+</script>
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<script>
+const $=id=>document.getElementById(id), API='https://api.bybit.com/v5/market';
+$('sym').innerHTML=['BTC','ETH','SOL','BNB','XRP','DOGE','GRAM','AVAX','ADA'].map(c=>`<option value="${c}USDT">${c}/USDT</option>`).join('');
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const UP=css('--up'),DN=css('--dn'),OFF=new Date().getTimezoneOffset()*60;
+const mk=(id,main)=>LightweightCharts.createChart($(id),{autoSize:true,layout:{background:{color:'transparent'},textColor:css('--mut')},grid:{vertLines:{visible:false},horzLines:{color:css('--line')}},rightPriceScale:{minimumWidth:72},timeScale:{timeVisible:true,visible:main},handleScroll:main,handleScale:main});
+const C=mk('c',true),R=mk('r',false),D=mk('d',false);
+const candle=C.addCandlestickSeries({upColor:UP,downColor:DN,wickUpColor:UP,wickDownColor:DN,borderVisible:false});
+const vol=C.addHistogramSeries({priceScaleId:'',priceFormat:{type:'volume'},lastValueVisible:false,priceLineVisible:false});
+vol.priceScale().applyOptions({scaleMargins:{top:.82,bottom:0}});
+const line=(chart,color,o)=>chart.addLineSeries({lineWidth:1,priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false,color,...o});
+const E=[line(C,'#2e7cf6'),line(C,'#f59e0b'),line(C,'#8b5cf6')];
+const rsiS=line(R,'#8b5cf6'),macdS=line(D,'#2e7cf6'),sigS=line(D,'#f59e0b');
+C.timeScale().subscribeVisibleLogicalRangeChange(x=>{if(x){R.timeScale().setVisibleLogicalRange(x);D.timeScale().setVisibleLogicalRange(x)}});
+
+let bars=[],lines=[],levels=[],gen=0,ws,pend,demo=false;
+
+const ema=(a,n)=>{let p=a[0];const k=2/(n+1);return a.map(v=>p+=(v-p)*k)};
+const wild=a=>{let p=a[0];return a.map(v=>p+=(v-p)/14)};
+function calc(b){
+  const c=b.map(x=>x.c),d=c.map((v,i)=>i?v-c[i-1]:0);
+  const g=wild(d.map(v=>Math.max(v,0))),l=wild(d.map(v=>Math.max(-v,0)));
+  const fast=ema(c,12),slow=ema(c,26),macd=fast.map((v,i)=>v-slow[i]);
+  const atr=wild(b.map((x,i)=>i?Math.max(x.h-x.l,Math.abs(x.h-c[i-1]),Math.abs(x.l-c[i-1])):x.h-x.l));
+  return{e:[ema(c,20),ema(c,50),ema(c,200)],rsi:g.map((v,i)=>l[i]?100-100/(1+v/l[i]):(v?100:50)),macd,sig:ema(macd,9),atr};
+}
+
+// Экстремум подтверждается только через K свечей; пробой считается по закрытию
+function structure(b){
+  const K=3,piv=[],ev=[],sw=[];let ph,pl,oh,ol,tr=0;
+  for(let j=2*K;j<b.length;j++){
+    const i=j-K,w=b.slice(i-K,j+1),x=b[i],y=b[j];
+    if(x.h===Math.max(...w.map(q=>q.h))){const p={i,t:x.t,p:x.h,hi:true,tag:ph?(x.h>ph.p?'HH':'LH'):''};piv.push(p);ph=oh=p}
+    if(x.l===Math.min(...w.map(q=>q.l))){const p={i,t:x.t,p:x.l,hi:false,tag:pl?(x.l>pl.p?'HL':'LL'):''};piv.push(p);pl=ol=p}
+    for(const [o,dir] of [[oh,1],[ol,-1]]){
+      if(!o)continue;
+      if((y.c-o.p)*dir>0){
+        ev.push({type:tr===-dir?'CHoCH':'BOS',dir,p:o.p,from:o.t,t:y.t,j});tr=dir;
+        if(dir>0)oh=null;else ol=null;
+      }else if(((dir>0?y.h:y.l)-o.p)*dir>0)sw.push({dir,p:o.p,j});
+    }
+  }
+  return{piv,ev,sw,tr};
+}
+
+function draw(){
+  if(bars.length<60)return;
+  const k=calc(bars),closed=bars.slice(0,-1),m=closed.length-1,S=structure(closed);
+  const price=bars[bars.length-1].c,atr=k.atr[m],tol=atr*.15;
+  const dec=price>=1000?2:price>=10?3:price>=1?4:5,f=v=>v.toFixed(dec);
+  $('price').textContent=f(price);
+  candle.applyOptions({priceFormat:{type:'price',precision:dec,minMove:1/10**dec}});
+  candle.setData(bars.map(x=>({time:x.t,open:x.o,high:x.h,low:x.l,close:x.c})));
+  vol.setData(bars.map(x=>({time:x.t,value:x.v,color:(x.c>=x.o?UP:DN)+'66'})));
+  const ser=a=>a.map((v,i)=>({time:bars[i].t,value:v}));
+  E.forEach((s,i)=>s.setData(ser(k.e[i])));
+  rsiS.setData(ser(k.rsi));macdS.setData(ser(k.macd));sigS.setData(ser(k.sig));
+  candle.setMarkers(S.piv.slice(-24).filter(p=>p.tag).map(p=>({time:p.t,position:p.hi?'aboveBar':'belowBar',color:p.tag[0]==='H'?UP:DN,shape:'circle',size:.4,text:p.tag})));
+
+  lines.forEach(s=>C.removeSeries(s));
+  lines=S.ev.slice(-5).map(e=>{
+    const color=e.dir>0?UP:DN,s=line(C,color,{lineStyle:2});
+    s.setData([{time:e.from,value:e.p},{time:e.t,value:e.p}]);
+    s.setMarkers([{time:e.t,position:e.dir>0?'aboveBar':'belowBar',color,shape:'circle',size:0,text:e.type}]);
+    return s;
+  });
+
+  const recent=S.piv.slice(-40);
+  const res=Math.min(...recent.filter(p=>p.hi&&p.p>price).map(p=>p.p));
+  const sup=Math.max(...recent.filter(p=>!p.hi&&p.p<price).map(p=>p.p));
+  const equal=hi=>{
+    const a=recent.filter(p=>p.hi===hi);
+    for(let i=a.length-1;i>0;i--){
+      const x=a[i],y=a.slice(0,i).reverse().find(q=>Math.abs(q.p-x.p)<=tol);
+      if(!y)continue;
+      const v=hi?Math.max(x.p,y.p):Math.min(x.p,y.p);
+      if(!closed.slice(y.i+1).some(q=>hi?q.h>v:q.l<v))return v;
+    }
+  };
+  levels.forEach(l=>candle.removePriceLine(l));
+  levels=[[sup,'S',UP,0],[res,'R',DN,0],[equal(true),'Liq','#8b5cf6',3],[equal(false),'Liq','#8b5cf6',3]]
+    .filter(a=>Number.isFinite(a[0]))
+    .map(([p,title,color,lineStyle])=>candle.createPriceLine({price:p,title,color,lineStyle,lineWidth:1}));
+
+  const avg=j=>{const a=closed.slice(Math.max(0,j-20),j);return a.reduce((s,q)=>s+q.v,0)/a.length||1};
+  const why=[],last=S.ev[S.ev.length-1];
+  if(last){
+    const up=last.dir>0,v=closed[last.j].v/avg(last.j),yes=[],no=[];
+    why.push(`<b>${last.type} ${up?'вверх':'вниз'}</b> (свечей назад: ${m-last.j}). Свеча закрылась ${up?'выше':'ниже'} уровня ${f(last.p)}. ${last.type==='BOS'?'Это пробой по ходу структуры.':'Первый пробой против структуры: возможный разворот, но без гарантии.'}`);
+    (v>=1.3?yes:no).push(`объём на пробое (${v.toFixed(1)}× от среднего)`);
+    ((k.macd[m]-k.sig[m])*last.dir>0?yes:no).push('MACD');
+    ((price-k.e[1][m])*last.dir>0?yes:no).push('положение к EMA 50');
+    why.push(`Подтверждают: ${yes.join(', ')||'ничего'}.${no.length?' Не подтверждают: '+no.join(', ')+'.':''}`);
+    if((price-last.p)*last.dir<0)why.push('Цена вернулась за уровень, пробой под вопросом.');
+    else if(closed.slice(last.j+1).some(q=>((up?q.l:q.h)-last.p)*last.dir<=tol&&(q.c-last.p)*last.dir>0))why.push('Был ретест: цена вернулась к уровню и удержалась.');
+  }
+  const sweep=S.sw.filter(x=>m-x.j<=10).pop();
+  if(sweep)why.push(`Возможный ложный пробой ${sweep.dir>0?'вверх':'вниз'}: тень вышла за ${f(sweep.p)}, но свеча закрылась обратно.`);
+  for(const hi of [true,false]){
+    const [a,z]=S.piv.filter(p=>p.hi===hi).slice(-2),d=hi?1:-1;
+    if(z&&m-z.i<=20&&(z.p-a.p)*d>0&&(k.rsi[z.i]-k.rsi[a.i])*d<0)why.push(hi?'Медвежья дивергенция RSI: цена выше, а RSI ниже.':'Бычья дивергенция RSI: цена ниже, а RSI выше.');
+  }
+  const q=closed[m],r=k.rsi[m];
+  if(Math.abs(q.c-q.o)>1.5*atr)why.push(`Импульсная свеча ${q.c>q.o?'вверх':'вниз'}.`);
+  why.push(`Объём последней закрытой свечи ${(q.v/avg(m)).toFixed(1)}× от среднего.`);
+  why.push(`RSI ${r.toFixed(0)}${r>70?', перекупленность':r<30?', перепроданность':''}.`);
+  why.push(`Поддержка: ${Number.isFinite(sup)?f(sup):'не найдена'}. Сопротивление: ${Number.isFinite(res)?f(res):'не найдено'}.`);
+  why.push('Что проверить: закрытие следующей свечи и направление старшего таймфрейма.');
+  $('why').innerHTML=why.map(t=>`<li>${t}</li>`).join('');
+
+  $('hist').innerHTML=S.ev.slice(-8).reverse().map(e=>`<tr><td>${new Date((e.t+OFF)*1000).toLocaleString('ru',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}</td><td class="${e.dir>0?'u':'n'}">${e.type} ${e.dir>0?'↑':'↓'}</td><td>${f(e.p)}</td></tr>`).join('');
+}
+
+async function klines(s,tf,limit){
+  const r=await(await fetch(`${API}/kline?category=linear&symbol=${s}&interval=${tf}&limit=${limit}`)).json();
+  if(r.retCode||!r.result.list.length)throw Error(r.retMsg||'нет данных');
+  return r.result.list.reverse().map(a=>({t:a[0]/1000-OFF,o:+a[1],h:+a[2],l:+a[3],c:+a[4],v:+a[5]}));
+}
+function fake(tf){
+  const step=tf*60,start=(Math.floor(Date.now()/1000/step)-600)*step-OFF;let p=100;
+  return Array.from({length:600},(_,i)=>{const o=p;p*=1+(Math.random()-.5)*.012+Math.sin(i/25)*.0015;
+    return{t:start+i*step,o,c:p,h:Math.max(o,p)*(1+Math.random()*.003),l:Math.min(o,p)*(1-Math.random()*.003),v:100+Math.random()*900}});
+}
+
+async function mtf(){
+  const my=gen,s=$('sym').value,names={5:'5m',15:'15m',60:'1h',240:'4h'};
+  const rows=await Promise.all(Object.keys(names).map(async tf=>{
+    const b=demo?fake(+tf):await klines(s,tf,500).catch(()=>null);
+    if(!b||b.length<60)return{tf,d:null};
+    const closed=b.slice(0,-1),e=calc(closed).e,i=closed.length-1;
+    const order=e[0][i]>e[1][i]&&e[1][i]>e[2][i]?1:e[0][i]<e[1][i]&&e[1][i]<e[2][i]?-1:0;
+    return{tf,d:structure(closed).tr,order};
+  }));
+  if(my!==gen)return;
+  const word=d=>d>0?'<span class="u">вверх</span>':d<0?'<span class="n">вниз</span>':'неясно';
+  $('mtf').innerHTML='<tr><td></td><td>Структура</td><td>EMA</td></tr>'+rows.map(r=>`<tr><td>${names[r.tf]}</td><td>${r.d===null?'нет данных':word(r.d)}</td><td>${r.d===null?'нет данных':word(r.order)}</td></tr>`).join('');
+  const dirs=rows.map(r=>r.d).filter(Boolean);
+  $('conf').textContent=dirs.length<2?'':dirs.every(d=>d===dirs[0])?'Таймфреймы с ясной структурой согласны.':'Внимание: таймфреймы противоречат друг другу.';
+}
+
+async function ticker(){
+  const s=$('sym').value;
+  if(demo){$('oi').textContent='';return}
+  try{
+    const t=(await(await fetch(`${API}/tickers?category=linear&symbol=${s}`)).json()).result.list[0];
+    if(s===$('sym').value)$('oi').textContent=`Funding ${(t.fundingRate*100).toFixed(4)}%. Открытый интерес $${(t.openInterestValue/1e6).toFixed(0)} млн.`;
+  }catch{$('oi').textContent=''}
+}
+
+function connect(my,s,tf){
+  const w=ws=new WebSocket('wss://stream.bybit.com/v5/public/linear');let ping;
+  w.onopen=()=>{w.send(JSON.stringify({op:'subscribe',args:[`kline.${tf}.${s}`]}));ping=setInterval(()=>w.send('{"op":"ping"}'),20000)};
+  w.onmessage=msg=>{
+    const m=JSON.parse(msg.data);
+    if(my!==gen||!m.topic)return;
+    for(const d of m.data){
+      const x={t:d.start/1000-OFF,o:+d.open,h:+d.high,l:+d.low,c:+d.close,v:+d.volume},z=bars[bars.length-1];
+      if(x.t===z.t)bars[bars.length-1]=x;else if(x.t>z.t)bars.push(x);
+    }
+    $('state').textContent='Живые данные Bybit, фьючерс '+s;
+    if(!pend)pend=setTimeout(()=>{pend=null;draw()},1000);
+  };
+  w.onclose=()=>{clearInterval(ping);if(my===gen){$('state').textContent='Переподключаюсь…';setTimeout(()=>my===gen&&load(true),3000)}};
+}
+
+async function load(again){
+  const my=++gen,s=$('sym').value,tf=$('tf').value;
+  if(ws)ws.close();
+  if(!again){bars=[];$('state').textContent='Загрузка…';$('oi').textContent=''}
+  try{
+    const b=await klines(s,tf,1000);
+    if(my!==gen)return;
+    bars=b;demo=false;$('warn').textContent='';connect(my,s,tf);
+  }catch(err){
+    if(my!==gen)return;
+    if(again){$('state').textContent='Нет связи, цены на графике устарели';setTimeout(()=>my===gen&&load(true),5000);return}
+    demo=true;bars=fake(+tf);$('state').textContent='';
+    $('warn').textContent=`ДЕМО: цены ненастоящие. Данные Bybit не получены (${err.message}).`;
+  }
+  draw();
+  if(!again)C.timeScale().setVisibleLogicalRange({from:bars.length-90,to:bars.length+6});
+  mtf();ticker();
+}
+
+$('edu').innerHTML=[
+['Как находить HH и HL?','HH: максимум выше прошлого. HL: минимум выше прошлого. Вместе это восходящая структура. LH и LL означают обратное.'],
+['Что такое BOS?','Свеча закрылась за прошлым максимумом или минимумом по ходу структуры.'],
+['Как определить CHoCH?','Первое закрытие за уровнем против прежней структуры. Может быть ранним признаком разворота, но не гарантирует его.'],
+['Как отличить ложный пробой?','Тень выходит за уровень, а свеча закрывается обратно. Поэтому ждите закрытия.'],
+['Что такое ликвидность?','Здесь это равные максимумы или минимумы, за которыми часто стоят стоп-заявки. Это предположение по цене, а не данные о самих заявках.']
+].map(([q,a])=>`<details><summary>${q}</summary><p>${a}</p></details>`).join('');
+$('sym').onchange=$('tf').onchange=()=>load();
+setInterval(ticker,15000);setInterval(mtf,60000);
+load();
+</script>
+</body>
+</html>
