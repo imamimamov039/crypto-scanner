@@ -17,6 +17,7 @@ select{font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px;b
 table{width:100%;border-collapse:collapse}td{padding:7px 4px;border-bottom:1px solid var(--line)}
 .u{color:var(--up)}.n{color:var(--dn)}
 ul{padding-left:20px}li{margin-bottom:6px}
+.card{border:1px solid var(--line);border-radius:10px;padding:0 12px;margin:10px 0}h3{font-size:15px;margin:10px 0 4px}
 details{border-bottom:1px solid var(--line);padding:9px 0}
 </style>
 </head>
@@ -28,6 +29,8 @@ details{border-bottom:1px solid var(--line);padding:9px 0}
 <div class="m" id="oi"></div>
 <div id="warn"></div>
 <div id="c"></div>
+<h2>Позиции LONG и SHORT</h2><div id="pos">Считаю…</div>
+<p class="m">Сценарии по правилам, на истории не проверены. Стоп: где признать ошибку и выйти.</p>
 <div class="m">RSI 14</div><div id="r"></div>
 <div class="m">MACD 12/26/9</div><div id="d"></div>
 <p class="m">EMA 20 синяя, 50 оранжевая, 200 фиолетовая. Пунктир BOS/CHoCH: пробитые уровни. S и R: поддержка и сопротивление. Liq: равные максимумы или минимумы.</p>
@@ -136,9 +139,16 @@ function draw(){
     ((price-k.e[1][m])*last.dir>0?yes:no).push('положение к EMA 50');
     why.push(`Подтверждают: ${yes.join(', ')||'ничего'}.${no.length?' Не подтверждают: '+no.join(', ')+'.':''}`);
     if((price-last.p)*last.dir<0)why.push('Цена вернулась за уровень, пробой под вопросом.');
-    else if(closed.slice(last.j+1).some(q=>((up?q.l:q.h)-last.p)*last.dir<=tol&&(q.c-last.p)*last.dir>0))why.push('Был ретест: цена вернулась к уровню и удержалась.');
+    else{
+      // ретест: сначала цена отходит от уровня, потом возвращается и удерживается
+      let away=(closed[last.j].c-last.p)*last.dir>atr*.5;
+      if(closed.slice(last.j+1).some(q=>{
+        if(!away){away=(q.c-last.p)*last.dir>atr*.5;return false}
+        return ((up?q.l:q.h)-last.p)*last.dir<=tol&&(q.c-last.p)*last.dir>0;
+      }))why.push('Был ретест: цена вернулась к уровню и удержалась.');
+    }
   }
-  const sweep=S.sw.filter(x=>m-x.j<=10).pop();
+  const sweep=S.sw.filter(x=>m-x.j<=10&&!S.ev.some(e=>e.dir===x.dir&&e.p===x.p&&e.j>=x.j)).pop();
   if(sweep)why.push(`Возможный ложный пробой ${sweep.dir>0?'вверх':'вниз'}: тень вышла за ${f(sweep.p)}, но свеча закрылась обратно.`);
   for(const hi of [true,false]){
     const [a,z]=S.piv.filter(p=>p.hi===hi).slice(-2),d=hi?1:-1;
@@ -153,6 +163,41 @@ function draw(){
   $('why').innerHTML=why.map(t=>`<li>${t}</li>`).join('');
 
   $('hist').innerHTML=S.ev.slice(-8).reverse().map(e=>`<tr><td>${new Date((e.t+OFF)*1000).toLocaleString('ru',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}</td><td class="${e.dir>0?'u':'n'}">${e.type} ${e.dir>0?'↑':'↓'}</td><td>${f(e.p)}</td></tr>`).join('');
+}
+
+// те же правила, что и в боте
+function card(title,b,higher){
+  const c=b.map(x=>x.c),m=c.length-1,price=c[m],k=calc(b),last=structure(b).ev.pop();
+  const struct=last&&(price-last.p)*last.dir>0?last.dir:0;
+  const votes=[struct,Math.sign(price-k.e[1][m]),Math.sign(k.macd[m]-k.sig[m]),structure(higher).tr];
+  const side=struct&&votes[3]!==-struct&&votes.filter(v=>v===struct).length>=3?struct:0;
+  let atr=0;for(let i=m-13;i<=m;i++)atr+=Math.max(b[i].h-b[i].l,Math.abs(b[i].h-c[i-1]),Math.abs(b[i].l-c[i-1]))/14;
+  const hi=[],lo=[];
+  for(let i=3;i<b.length-3;i++){
+    const w=b.slice(i-3,i+4);
+    if(b[i].h===Math.max(...w.map(q=>q.h))&&b[i].h>price)hi.push(b[i].h);
+    if(b[i].l===Math.min(...w.map(q=>q.l))&&b[i].l<price)lo.push(b[i].l);
+  }
+  const top=hi.length?Math.min(...hi.slice(-10)):Math.max(...b.slice(-20).map(q=>q.h));
+  const bottom=lo.length?Math.max(...lo.slice(-10)):Math.min(...b.slice(-20).map(q=>q.l));
+  const f=v=>+v.toPrecision(6),arrow=v=>v>0?'↑':v<0?'↓':'—';
+  const plan=(d,name,level,word,cls)=>{
+    const on=side===d,entry=on?price:level;
+    return `<p><b class="${cls}">${name}</b>${on?' (активна сейчас)':''}<br>Вход: ${on?'около '+f(price):'после закрытия свечи '+word+' '+f(level)}<br>Стоп: ${f(entry-d*1.5*atr)}<br>Цель: ${f(entry+d*3*atr)}</p>`;
+  };
+  return `<div class="card"><h3>${title}</h3><div>Сейчас: <b>${side>0?'🟢 LONG':side<0?'🔴 SHORT':'⚪ ЖДАТЬ'}</b></div><div class="m">структура ${arrow(votes[0])}, EMA 50 ${arrow(votes[1])}, MACD ${arrow(votes[2])}, старший ТФ ${arrow(votes[3])}</div>${plan(1,'🟢 LONG (длинная)',top,'выше','u')}${plan(-1,'🔴 SHORT (короткая)',bottom,'ниже','n')}</div>`;
+}
+
+async function positions(){
+  const my=gen,s=$('sym').value;
+  const sets=[['15','60','⏱ Короткий срок (15m, на часы)'],['240','D','📅 Долгий срок (4h, на дни)']];
+  try{
+    const cards=await Promise.all(sets.map(async([tf,up,title])=>{
+      const [b,h]=demo?[fake(+tf),fake(up==='D'?1440:+up)]:await Promise.all([klines(s,tf,500),klines(s,up,500)]);
+      return card(title,b.slice(0,-1),h.slice(0,-1));
+    }));
+    if(my===gen)$('pos').innerHTML=cards.join('');
+  }catch(e){if(my===gen)$('pos').textContent='Не удалось посчитать позиции: '+e.message}
 }
 
 async function klines(s,tf,limit){
@@ -210,7 +255,7 @@ function connect(my,s,tf){
 async function load(again){
   const my=++gen,s=$('sym').value,tf=$('tf').value;
   if(ws)ws.close();
-  if(!again){bars=[];$('state').textContent='Загрузка…';$('oi').textContent=''}
+  if(!again){bars=[];$('pos').textContent='Считаю…';$('state').textContent='Загрузка…';$('oi').textContent=''}
   try{
     const b=await klines(s,tf,1000);
     if(my!==gen)return;
@@ -223,7 +268,7 @@ async function load(again){
   }
   draw();
   if(!again)C.timeScale().setVisibleLogicalRange({from:bars.length-90,to:bars.length+6});
-  mtf();ticker();
+  mtf();ticker();positions();
 }
 
 $('edu').innerHTML=[
@@ -234,7 +279,7 @@ $('edu').innerHTML=[
 ['Что такое ликвидность?','Здесь это равные максимумы или минимумы, за которыми часто стоят стоп-заявки. Это предположение по цене, а не данные о самих заявках.']
 ].map(([q,a])=>`<details><summary>${q}</summary><p>${a}</p></details>`).join('');
 $('sym').onchange=$('tf').onchange=()=>load();
-setInterval(ticker,15000);setInterval(mtf,60000);
+setInterval(ticker,15000);setInterval(mtf,60000);setInterval(positions,60000);
 load();
 </script>
 </body>
